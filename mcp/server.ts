@@ -28,6 +28,7 @@ import {
 import { loadVaultConfig, CONFIG_PATH } from "./config.js";
 import { lint, formatFindings } from "./lint.js";
 import { GitOps, loadGnomeIdentity, type CommitResult } from "./git.js";
+import { gnomeSignature, loadPersonName, personSignature } from "./signature.js";
 import { searchVaultSemantic, type Hit } from "./semantic.js";
 import {
   compactTalk,
@@ -166,7 +167,8 @@ async function main() {
     const v = new Vault(path);
     await v.ensureLayout();
     const identity = await loadGnomeIdentity(path);
-    const git = new GitOps(path, identity);
+    const person = await loadPersonName(path);
+    const git = new GitOps(path, identity, person);
     registry.register(name, v, git);
   }
 
@@ -384,7 +386,7 @@ async function main() {
       const today = todayISO();
       const mid = model_id ?? "unknown-model";
       const entry = `**Status:** open
-**~gnome (${mid})** · ${today}
+**${gnomeSignature(git.person, mid)}** · ${today}
 Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. Revert is \`git revert ${edit.sha}\` — one operation.`;
       await vault.postToTalk(slug, `Edit ${today}`, entry);
       const notice = await git.commitAndSync({
@@ -483,7 +485,7 @@ Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. 
         ? "Body provided at creation"
         : "Minimal stub shell — fill the body later via edit_article";
       const entry = `**Status:** open
-**~gnome (${mid})** · ${today}
+**${gnomeSignature(git.person, mid)}** · ${today}
 Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \`${create.sha}\` because ${reason}. ${shellClause}. Stands unless reverted. Revert is \`git revert ${create.sha}\` — one operation.`;
       await vault.postToTalk(slug, `Article created ${today}`, entry);
       const notice = await git.commitAndSync({
@@ -521,7 +523,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
   // ---------------------------------------------------------------
   server.tool(
     "post_to_talk",
-    "Append a signed entry to a talk page under a heading, then commit and sync. Creates the heading if new, creates the talk page if missing. Append-only — no editing of past entries. The signature is added for you: author 'gnome' signs '~gnome (model-id)', author 'human' signs '~user' — use 'human' only when the human is explicitly authoring these words. Set push:false to hold locally.",
+    "Append a signed entry to a talk page under a heading, then commit and sync. Creates the heading if new, creates the talk page if missing. Append-only — no editing of past entries. The signature is added for you and names the person this server works for (GNOMON_PERSON, else git user.name): author 'gnome' signs '~ana's gnome (model-id)', author 'human' signs '~ana' — use 'human' only when that person is explicitly authoring these words. With no name set, the signatures are '~gnome (model-id)' and '~user'. Set push:false to hold locally.",
     {
       slug: z.string().describe("Article slug (talk page mirrors article filename)."),
       heading: z
@@ -533,7 +535,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
       author: z
         .enum(["gnome", "human"])
         .optional()
-        .describe("Who is speaking. 'gnome' (default) signs '~gnome (model-id)'. 'human' signs '~user' — use only when the human is explicitly authoring these words and has said so."),
+        .describe("Who is speaking. 'gnome' (default) signs as the person's gnome, e.g. '~ana's gnome (model-id)'. 'human' signs as the person, e.g. '~ana' — use only when the human is explicitly authoring these words and has said so."),
       model_id: z
         .string()
         .optional()
@@ -545,9 +547,10 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
       const { vault, git } = registry.resolve(vaultArg);
       const today = todayISO();
       const isHuman = author === "human";
-      const sig = isHuman
-        ? `**~user** · ${today}`
-        : `**~gnome (${model_id ?? "unknown-model"})** · ${today}`;
+      const who = isHuman
+        ? personSignature(git.person)
+        : gnomeSignature(git.person, model_id);
+      const sig = `**${who}** · ${today}`;
       const signed = `${sig}\n${entry.trim()}`;
       await vault.postToTalk(slug, heading, signed);
       const result = await git.commitAndSync({
@@ -555,7 +558,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
         files: [`talk/${slug}.md`],
         push,
       });
-      return okMsg(syncReport(result, `Appended ${isHuman ? "~user" : "~gnome"} entry under '## ${heading}';`));
+      return okMsg(syncReport(result, `Appended ${who} entry under '## ${heading}';`));
     },
   );
 
