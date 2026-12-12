@@ -28,7 +28,7 @@ import {
 import { exportWorks, exportTarget, ExportDriftError } from "./export.js";
 import { loadVaultConfig, CONFIG_PATH } from "./config.js";
 import { lint, formatFindings } from "./lint.js";
-import { GitOps, loadGnomeIdentity, type CommitResult } from "./git.js";
+import { GitOps, loadGnomeIdentity, syncReport, editReport } from "./git.js";
 import { gnomeSignature, loadPersonName, personSignature } from "./signature.js";
 import { searchVaultSemantic, type Hit } from "./semantic.js";
 import { gatherGroom, formatGroom } from "./groom.js";
@@ -48,26 +48,6 @@ function errorMsg(text: string) {
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Render a CommitResult into one human-facing status line, so every write
- * tool reports committed / pushed / held / conflicted the same way.
- */
-function syncReport(r: CommitResult, label: string): string {
-  const short = r.sha.slice(0, 7);
-  if (r.conflict) {
-    const files = r.conflict.files.length ? r.conflict.files.join(", ") : "a file";
-    return `${label} committed locally as ${short}, but sync stopped: ${files} also changed on the remote and can't auto-merge. Reconcile by hand (pull, resolve, push) or revert ${short}.`;
-  }
-  if (!r.pushed) {
-    if (r.pushError) {
-      const first = r.pushError.trim().split("\n")[0];
-      return `${label} committed as ${short}; not pushed (${first}). It's safe locally.`;
-    }
-    return `${label} committed as ${short} locally — held, not pushed. Push when ready.`;
-  }
-  return `${label} committed and pushed as ${short}${r.pulledChanges ? " (pulled in remote changes first)" : ""}.`;
 }
 
 /**
@@ -475,7 +455,7 @@ Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. 
         files: [`talk/${slug}.md`],
         push,
       });
-      return okMsg(`${syncReport(edit, "Edit")} Talk notice ${notice.sha.slice(0, 7)}.`);
+      return okMsg(editReport(edit, notice));
     },
   );
 
@@ -593,7 +573,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
         files: [`talk/${slug}.md`],
         push,
       });
-      return okMsg(`${syncReport(create, `Created articles/${slug}.md (${articleType}, ${articleStatus});`)} Talk notice ${notice.sha.slice(0, 7)}.`);
+      return okMsg(editReport(create, notice, `Created articles/${slug}.md (${articleType}, ${articleStatus});`));
     },
   );
 

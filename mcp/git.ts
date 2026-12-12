@@ -64,7 +64,7 @@ export class GitOps {
    * mutating local git config — leaves the human's normal git setup alone.
    *
    * `push: false` holds the change: it commits locally and does not touch
-   * the remote. Never throws on a sync problem — the commit is preserved
+   * the remote. So does a vault checked out on a branch other than `main`. Never throws on a sync problem — the commit is preserved
    * and the trouble is reported in the returned {@link CommitResult}.
    */
   async commitAndSync(opts: {
@@ -75,17 +75,40 @@ export class GitOps {
     if (opts.files.length === 0) {
       throw new Error("commitAndSync: no files to stage");
     }
-    await this.git(["add", ...opts.files]);
+    // Paths are taken literally, so a slug with a glob character cannot
+    // widen what is staged or committed.
+    await this.git(["--literal-pathspecs", "add", "--", ...opts.files]);
+    // Commit the named files and nothing else. Other files a person has
+    // staged in the same working tree are left out of the commit and stay
+    // staged. Two limits: a named file is committed whole, including any
+    // part of it the person had staged or not; and when the sync below has
+    // to rebase, git's autostash brings their work back unstaged.
     await this.git([
+      "--literal-pathspecs",
       "-c", `user.name=${this.identity.name}`,
       "-c", `user.email=${this.identity.email}`,
-      "commit", "-m", opts.message,
+      "commit", "-m", opts.message, "--", ...opts.files,
     ]);
     const sha = (await this.git(["rev-parse", "HEAD"])).trim();
 
     // Held: commit stays local, remote untouched.
     if (opts.push === false) {
       return { sha, pushed: false, pulledChanges: false };
+    }
+
+    // The shared vault is `main`. On any other branch the commit stays where
+    // it is: pushing local `main` would report success and move nothing.
+    const branch = (await this.git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+    if (branch !== "main") {
+      return {
+        sha,
+        pushed: false,
+        pulledChanges: false,
+        pushError:
+          branch === "HEAD"
+            ? "the vault is not on main (detached HEAD)"
+            : `the vault is on branch '${branch}', not main`,
+      };
     }
 
     try {
@@ -128,6 +151,8 @@ export class GitOps {
           pulledChanges = true;
         }
       }
+      // This pushes local main as it stands: commits a person made on main
+      // by hand and has not pushed go out with this one.
       await this.git(["push", "origin", "main"]);
       return { sha, pushed: true, pulledChanges };
     } catch (e) {
@@ -182,4 +207,33 @@ export async function loadGnomeIdentity(vaultPath: string): Promise<GnomeIdentit
     name: nameOut.stdout.trim(),
     email: emailOut.stdout.trim(),
   };
+}
+
+/**
+ * Render a CommitResult into one human-facing status line, so every write
+ * tool reports committed / pushed / held / conflicted the same way.
+ */
+export function syncReport(r: CommitResult, label: string): string {
+  const short = r.sha.slice(0, 7);
+  if (r.conflict) {
+    const files = r.conflict.files.length ? r.conflict.files.join(", ") : "a file";
+    return `${label} committed locally as ${short}, but sync stopped: ${files} also changed on the remote and can't auto-merge. Reconcile by hand (pull, resolve, push) or revert ${short}.`;
+  }
+  if (!r.pushed) {
+    if (r.pushError) {
+      const first = r.pushError.trim().split("\n")[0];
+      return `${label} committed as ${short}; not pushed (${first}). It's safe locally.`;
+    }
+    return `${label} committed as ${short} locally — held, not pushed. Push when ready.`;
+  }
+  return `${label} committed and pushed as ${short}${r.pulledChanges ? " (pulled in remote changes first)" : ""}.`;
+}
+
+/**
+ * The status of a change and of the talk notice that explains it. They are
+ * two commits and two syncs, so each is reported: a change that reached the
+ * shared vault without its notice is something the caller has to be told.
+ */
+export function editReport(edit: CommitResult, notice: CommitResult, label = "Edit"): string {
+  return `${syncReport(edit, label)} ${syncReport(notice, "Talk notice")}`;
 }
