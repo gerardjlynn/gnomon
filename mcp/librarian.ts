@@ -24,9 +24,9 @@
  * git as the audit trail.
  */
 
-import { gnomeSignature } from "./signature.js";
 import { Vault } from "./vault.js";
 import { GitOps } from "./git.js";
+import { gnomeSignature } from "./signature.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { writeFile, realpath } from "node:fs/promises";

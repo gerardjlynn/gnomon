@@ -15,10 +15,27 @@ import { GitOps } from "./git.js";
 
 export interface ArticleFrontmatter {
   title: string;
-  type: "concept" | "context" | "practice" | "source";
+  type: "concept" | "context" | "practice" | "source" | "work";
   status: "current" | "draft" | "stub" | "deprecated";
   created: string;
   updated: string;
+  /**
+   * Vault this page is headed for, when it was written knowing where it bears
+   * but has not been filed there. `status` says how settled the thinking is;
+   * `destination` says where it belongs. Absent means it is at home already.
+   */
+  destination?: string;
+  /**
+   * Ordered members of this piece, for a `work` that is a container — a
+   * sequence, a cluster, a book. Nests: a book contains clusters, a cluster
+   * contains poems.
+   *
+   * The list lives on the container rather than a `collection:` pointer on each
+   * member, because order is the thing you actually revise when sequencing, and
+   * a list in one place can be reordered while numbers scattered across members
+   * drift. Membership is derivable by scanning; order is not.
+   */
+  contains?: string[];
   sources?: string[];
   related?: string[];
 }
@@ -175,16 +192,32 @@ export class Vault {
       body = `# Talk: ${article}\n\n`;
     }
 
-    const headingMarker = `## ${heading}`;
-    if (body.includes(headingMarker)) {
-      // Append to existing section (at the very end of the file is fine —
-      // append-only convention means new entries on existing topics still
-      // go at the bottom, not embedded in the middle of older threads).
+    // Find the thread by its exact heading line ("## Travel" is not
+    // "## Travel line"), and the heading that follows it, if any.
+    const lines = body.split("\n");
+    const start = lines.findIndex((l) => l.trimEnd() === `## ${heading}`);
+    const next = start === -1 ? -1 : lines.findIndex((l, i) => i > start && l.startsWith("## "));
+    if (start === -1) {
+      // New thread at the end.
+      body =
+        body.trimEnd() + "\n\n---\n\n" + `## ${heading}` + "\n\n" + entry.trimEnd() + "\n";
+    } else if (next === -1) {
+      // The thread is the last one: append at the end of the file.
       body = body.trimEnd() + "\n\n" + entry.trimEnd() + "\n";
     } else {
-      // Create new section at the end.
-      body =
-        body.trimEnd() + "\n\n---\n\n" + headingMarker + "\n\n" + entry.trimEnd() + "\n";
+      // An older thread: the entry goes at the end of that thread, before
+      // the `---` rule that separates it from the next one, so a reply
+      // stays with what it answers. Nothing already written is changed.
+      let end = next;
+      const blank = (i: number) => lines[i].trim() === "";
+      while (end > start + 1 && blank(end - 1)) end--;
+      if (lines[end - 1].trim() === "---") {
+        end--;
+        while (end > start + 1 && blank(end - 1)) end--;
+      }
+      const head = lines.slice(0, end).join("\n");
+      const tail = lines.slice(end).join("\n").replace(/^\n*/, "");
+      body = head + "\n\n" + entry.trimEnd() + "\n\n" + tail;
     }
 
     await writeFile(path, body, "utf-8");
@@ -328,6 +361,8 @@ export function canonicalFrontmatterOrder(
     created: frontmatter.created,
     updated: frontmatter.updated,
   };
+  if (frontmatter.destination) canonical.destination = frontmatter.destination;
+  if (frontmatter.contains) canonical.contains = frontmatter.contains;
   if (frontmatter.sources) canonical.sources = frontmatter.sources;
   if (frontmatter.related) canonical.related = frontmatter.related;
   return canonical as unknown as ArticleFrontmatter;

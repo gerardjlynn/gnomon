@@ -33,6 +33,7 @@ npm run lint           # lint the example vault
 npm run site           # build the static site into vault/_site/
 npm run site:serve     # build and serve at localhost:8000
 npm run mcp            # start the MCP server (stdio) against the bundled vault
+npm test               # tests for syncing, talk pages and compaction, on throwaway git repos
 ```
 
 To use the MCP server with Claude Desktop or Claude Code, register it against a vault:

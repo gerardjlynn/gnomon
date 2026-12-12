@@ -6,6 +6,7 @@
  * Usage:
  *   tsx mcp/cli.ts lint [vault-path]
  *   tsx mcp/cli.ts search "<query>" [vault-path]
+ *   tsx mcp/cli.ts export <vault-path> <out-dir> [--include-drafts] [--clean] [--force]
  *   tsx mcp/cli.ts new-vault <name> [vault-path]
  *   tsx mcp/cli.ts unregister-vault <name>
  *
@@ -18,6 +19,7 @@ import { execFileSync } from "node:child_process";
 import { Vault } from "./vault.js";
 import { lint, formatFindings } from "./lint.js";
 import { searchVaultSemantic } from "./semantic.js";
+import { exportWorks, ExportDriftError } from "./export.js";
 import {
   addVaultToConfig,
   removeVaultFromConfig,
@@ -25,13 +27,28 @@ import {
   CONFIG_PATH,
 } from "./config.js";
 
+/**
+ * Work-tree root containing `path`, or null if nothing tracks it. Used to keep
+ * `new-vault` from nesting a repo inside one that already covers the directory.
+ */
+function findEnclosingRepo(path: string): string | null {
+  try {
+    return execFileSync("git", ["-C", path, "rev-parse", "--show-toplevel"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
 async function main() {
   const command = process.argv[2];
 
   if (command === "lint") {
     const vaultPath = resolve(process.argv[3] ?? ".");
     const vault = new Vault(vaultPath);
-    const findings = await lint(vault);
+    const findings = await lint(vault, loadVaultConfig().map((r) => r.name));
     console.log(formatFindings(findings));
     // Exit non-zero if there are any errors (per severity).
     const hasErrors = findings.some((f) => f.severity === "error");
@@ -53,6 +70,38 @@ async function main() {
       console.log(`        ${h.snippet}`);
       console.log(`        ${h.path}`);
     }
+  } else if (command === "export") {
+    const vaultPath = process.argv[3];
+    const outDir = process.argv[4];
+    if (!vaultPath || !outDir) {
+      console.error(
+        "Usage: tsx mcp/cli.ts export <vault-path> <out-dir> [--include-drafts] [--clean] [--force]\n" +
+          "  Writes type:work articles as clean markdown. The out-dir is disposable —\n" +
+          "  regenerate it rather than editing it; the vault stays the source of truth.",
+      );
+      process.exit(2);
+    }
+    const flags = process.argv.slice(5);
+    let result;
+    try {
+      result = await exportWorks(new Vault(resolve(vaultPath)), resolve(outDir), {
+        includeDrafts: flags.includes("--include-drafts"),
+        clean: flags.includes("--clean"),
+        force: flags.includes("--force"),
+      });
+    } catch (err) {
+      if (err instanceof ExportDriftError) {
+        console.error(err.message);
+        process.exit(1);
+      }
+      throw err;
+    }
+    for (const slug of result.written) console.log(`  wrote: ${slug}.md`);
+    for (const s of result.skipped) console.log(`  skipped: ${s.slug} (${s.reason})`);
+    console.log(
+      `\n${result.written.length} work(s) -> ${result.outDir}` +
+        (result.written.length ? " (plus index.md)" : ""),
+    );
   } else if (command === "new-vault") {
     const name = process.argv[3];
     if (!name || !/^[a-z][a-z0-9-]*$/.test(name)) {
@@ -62,17 +111,27 @@ async function main() {
       );
       process.exit(2);
     }
-    const registered = new Map(loadVaultConfig().map((r) => [r.name, r.path]));
+    const registrations = loadVaultConfig();
+    const registered = new Map(registrations.map((r) => [r.name, r.path]));
     if (registered.has(name)) {
       console.error(`Vault '${name}' is already registered → ${registered.get(name)}`);
       process.exit(1);
     }
-    // Default path follows the sibling convention: a `<name>/vault` project
-    // dir next to the gnomon repo (CONFIG_PATH lives at the repo root).
-    const repoRoot = dirname(CONFIG_PATH);
-    const vaultPath = process.argv[4]
-      ? resolve(process.argv[4])
-      : resolve(repoRoot, "..", name, "vault");
+    // Default path puts the new vault beside the existing ones, derived from the
+    // default vault's parent. Vaults live together in their own repo, separate
+    // from any project repo and from this server repo; defaulting into a project
+    // dir is what scattered them in the first place.
+    const explicitPath = process.argv[4];
+    if (!explicitPath && registrations.length === 0) {
+      console.error(
+        `Registry is empty (${CONFIG_PATH}), so there is no vault directory to sit beside.\n` +
+          "  Pass the path explicitly: tsx mcp/cli.ts new-vault <name> <vault-path>",
+      );
+      process.exit(2);
+    }
+    const vaultPath = explicitPath
+      ? resolve(explicitPath)
+      : join(dirname(registrations[0].path), name);
 
     // Scaffold the standard layout (articles/, talk/, sources/, .gitattributes).
     // Reuses the same routine the server runs on every vault at startup.
@@ -102,10 +161,12 @@ async function main() {
       );
     }
 
-    // git init on `main` (GitOps commits/pushes there). Idempotent: an existing
-    // repo is left untouched.
-    const alreadyRepo = existsSync(join(vaultPath, ".git"));
-    if (!alreadyRepo) {
+    // git init on `main` (GitOps commits/pushes there) — but only when nothing
+    // already tracks this path. A vault created beside its siblings sits inside
+    // the vaults repo, and initialising there would nest a second repo: gnomon
+    // would commit to the inner one while the outer saw an opaque gitlink.
+    const enclosingRepo = findEnclosingRepo(vaultPath);
+    if (!enclosingRepo) {
       execFileSync("git", ["init", "-b", "main", vaultPath], { stdio: "ignore" });
     }
 
@@ -115,9 +176,15 @@ async function main() {
     console.log(`Vault '${name}' created and registered.`);
     console.log(`  path:     ${vaultPath}`);
     console.log(`  registry: ${CONFIG_PATH}`);
-    if (alreadyRepo) console.log("  (existing git repo left as-is)");
+    if (enclosingRepo === vaultPath) {
+      console.log("  (existing git repo left as-is)");
+    } else if (enclosingRepo) {
+      console.log(`  repo:     ${enclosingRepo} (already tracks this path — none created)`);
+    }
     console.log("\nRestart / reconnect the gnomon MCP server to start serving it.");
-    console.log("No remote is configured — drive writes with push:false until you add one.");
+    if (!enclosingRepo) {
+      console.log("No remote is configured — drive writes with push:false until you add one.");
+    }
   } else if (command === "unregister-vault") {
     const name = process.argv[3];
     if (!name) {
