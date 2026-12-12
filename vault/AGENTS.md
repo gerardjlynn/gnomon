@@ -37,7 +37,7 @@ This file describes the conventions that make this directory a gnomon vault. It 
 
 ## 2. Article types
 
-Four types. Recorded in frontmatter as `type:`. The gnome cannot create new types; humans can extend by editing this file.
+Five types. Recorded in frontmatter as `type:`. The gnome cannot create new types; humans can extend by editing this file.
 
 ### `concept`
 
@@ -51,13 +51,41 @@ Pages situating the vault in a wider conversation. Karpathy's LLM Wiki pattern, 
 
 How-to-shaped pages. "Running the gnome against a fresh vault," "ingesting a source," "writing a talk page entry that does work." Practice pages describe how things are done here, not what things are.
 
+### `work`
+
+The made thing itself, for vaults whose output is writing rather than knowledge — a
+poem, an essay, a chapter. Unlike the other four, a work page is not *about* a subject;
+it is the subject. Its talk page carries the drafting: what was cut and why, positions
+currently held, what is still open. `status` tracks the draft (`draft` → `current`), and
+the page holds the current text only — version history belongs to git, not to the page.
+
 ### `source`
 
 Page-shaped notes on a specific external source. The page describes what the source is, what we take from it, where it sits in the vault's argument. The raw source itself lives in `sources/` (rough material) and is linked from the page.
 
 If the right type is genuinely unclear, the gnome posts to the page's talk asking; it does not invent a fifth type. Catch-all types are how schemas rot.
 
------
+### `destination:` — written here, headed elsewhere
+
+Optional. Names the vault a page is ultimately for, when it was written in one vault
+but bears on another.
+
+`status` says how settled the thinking is; `destination` says where it belongs. Nothing
+moves when it is set. Lint warns if the named vault is not registered.
+
+### `contains:` — the piece a work is part of
+
+Optional, on a `work`. An **ordered** list of the works that make it up.
+
+Pieces belong to larger pieces: poems to a sequence, sequences to a book. `contains:`
+nests, and a container is itself a `work`. The list lives on the container so the order
+can be revised in one place.
+
+Export walks the tree depth-first, and the contents file nests to match. Works in no
+container come after, sorted by `created` and labelled *not yet sequenced*.
+
+Lint checks for a member that does not exist, a member that is not a work, a piece
+claimed by two containers, and a cycle.
 
 ## 3. Frontmatter
 
@@ -70,6 +98,7 @@ type: concept
 status: current        # current | draft | stub | deprecated
 created: 2026-04-26
 updated: 2026-04-26
+destination: poems   # optional, see below
 sources:               # optional, list of source-article slugs
   - karpathy-llm-wiki
 related:               # optional, list of article slugs
@@ -172,6 +201,7 @@ Yes, draft it.
 - **Top-level discussions get an `## H2 heading.`** Each heading is one topic. Talk pages get long; headings make them navigable.
 - **Signatures are `**~name** · YYYY-MM-DD`.** The `~` prefix mirrors Wikipedia's `~~~~` and makes signatures grep-able. ISO date because nothing else survives review.
 - **The gnome signs with its model id in parens.** `**~gnome (claude-opus-4-7)** · 2026-04-26`. Different model = different signature, visible in the artifact. This preserves model provenance the way the rest of the work expects.
+- **In a vault shared by several people, signatures carry names.** The server signs with the person it works for (`GNOMON_PERSON`, else git `user.name`): `**~ana** · 2026-04-26` for a person, `**~ana's gnome (claude-opus-4-7)** · 2026-04-26` for her gnome. With no name set, the forms are `~user` and `~gnome (model-id)` as in the examples here.
 - **Entries worked out together co-sign, human first.** When an entry records something worked out *together* by a human and the gnome in a session — not the gnome's own observation — sign `**<Human> & ~gnome (model-id)** · YYYY-MM-DD`. Human name first: the human initiates, the gnome records and synthesizes. Multiple humans chain with `&`. Use the plain single-signer form for the gnome's own operational notes even inside a joint session.
 - **Replies indent as blockquotes.** Readable in any editor; if a thread goes past ~three levels, start a new H2.
 - **Talk pages are append-only in practice.** The gnome never edits its past entries. The convention for a correction is a new entry: "earlier I said X, that was wrong, I now think Y."

@@ -51,6 +51,8 @@ export class GitOps {
   constructor(
     public readonly vaultPath: string,
     public readonly identity: GnomeIdentity,
+    /** Name of the person this server works for; signs talk entries (see signature.ts). */
+    public readonly person: string = "",
   ) {}
 
   /**

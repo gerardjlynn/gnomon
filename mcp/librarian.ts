@@ -26,6 +26,7 @@
 
 import { Vault } from "./vault.js";
 import { GitOps } from "./git.js";
+import { gnomeSignature } from "./signature.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { writeFile, realpath } from "node:fs/promises";
@@ -157,6 +158,7 @@ export async function compactTalk(opts: {
   const cutoffMs = today.getTime() - opts.thresholdDays * 24 * 60 * 60 * 1000;
   const cutoff = new Date(cutoffMs);
   const mid = opts.modelId ?? "unknown-model";
+  const person = opts.git.person;
 
   const talk = await opts.vault.readTalk(opts.slug);
   if (!talk.body) {
@@ -185,7 +187,7 @@ export async function compactTalk(opts: {
       decision,
       resolvedAt: resolvedISO,
     });
-    return `## ${thread.heading}\n\n**Status:** ${thread.status} ${resolvedISO}\n**Decision:** ${decision}\n\n*Compacted by ~gnome (${mid}) on ${todayISO}. Full thread body in git: \`git show ${sourceSha}:${repoRelTalkPath}\`*\n\n`;
+    return `## ${thread.heading}\n\n**Status:** ${thread.status} ${resolvedISO}\n**Decision:** ${decision}\n\n*Compacted by ${gnomeSignature(person, mid)} on ${todayISO}. Full thread body in git: \`git show ${sourceSha}:${repoRelTalkPath}\`*\n\n`;
   });
 
   if (compactedThreads.length === 0) {
@@ -197,7 +199,7 @@ export async function compactTalk(opts: {
   const logEntries = compactedThreads
     .map((t) => `- "${t.heading}" (${t.status} ${t.resolvedAt})`)
     .join("\n");
-  const logSection = `\n## Librarian: compaction on ${todayISO}\n\n**~gnome (${mid})** · ${todayISO}\n\nCompacted ${compactedThreads.length} thread(s); full bodies recoverable at \`${sourceSha}\`:\n\n${logEntries}\n`;
+  const logSection = `\n## Librarian: compaction on ${todayISO}\n\n**${gnomeSignature(person, mid)}** · ${todayISO}\n\nCompacted ${compactedThreads.length} thread(s); full bodies recoverable at \`${sourceSha}\`:\n\n${logEntries}\n`;
 
   const fullNewBody = newBody.trimEnd() + "\n" + logSection;
   await writeFile(
@@ -259,6 +261,7 @@ export async function sampleAgainstOriginal(opts: {
   modelId?: string;
 }): Promise<SampleResult> {
   const mid = opts.modelId ?? "unknown-model";
+  const person = opts.git.person;
   const talk = await opts.vault.readTalk(opts.slug);
   const { threads } = parseTalk(talk.body);
 
@@ -336,7 +339,7 @@ export async function sampleAgainstOriginal(opts: {
 
   const drifted = sampled.filter((s) => s.drifted).length;
   const todayISO = new Date().toISOString().slice(0, 10);
-  const entry = `**~gnome (${mid})** · ${todayISO}
+  const entry = `**${gnomeSignature(person, mid)}** · ${todayISO}
 
 Sampled ${sample.length} compacted thread(s); ${drifted} flagged as potentially drifted.
 

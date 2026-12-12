@@ -1157,6 +1157,7 @@ function renderActivityPage(entries: ActivityEntry[]): string {
 
 function renderIndex(articles: Article[], rootDocs: RootDoc[], ctx: RenderContext, site: SiteContext): string {
   const grouped: Record<string, Article[]> = {
+    work: [],
     concept: [],
     context: [],
     practice: [],
@@ -1223,6 +1224,7 @@ ${rootDocs
   ${intro}
 
   ${rootSection}
+  ${section("Works", "work")}
   ${section("Concepts", "concept")}
   ${section("Context", "context")}
   ${section("Practice", "practice")}

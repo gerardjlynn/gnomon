@@ -16,7 +16,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { resolve } from "node:path";
+import { resolve, join } from "node:path";
 import { existsSync, statSync } from "node:fs";
 import {
   Vault,
@@ -25,9 +25,11 @@ import {
   canonicalFrontmatterOrder,
   type ArticleFrontmatter,
 } from "./vault.js";
+import { exportWorks, exportTarget, ExportDriftError } from "./export.js";
 import { loadVaultConfig, CONFIG_PATH } from "./config.js";
 import { lint, formatFindings } from "./lint.js";
 import { GitOps, loadGnomeIdentity, type CommitResult } from "./git.js";
+import { gnomeSignature, loadPersonName, personSignature } from "./signature.js";
 import { searchVaultSemantic, type Hit } from "./semantic.js";
 import {
   compactTalk,
@@ -166,7 +168,8 @@ async function main() {
     const v = new Vault(path);
     await v.ensureLayout();
     const identity = await loadGnomeIdentity(path);
-    const git = new GitOps(path, identity);
+    const person = await loadPersonName(path);
+    const git = new GitOps(path, identity, person);
     registry.register(name, v, git);
   }
 
@@ -179,6 +182,50 @@ async function main() {
   // list_articles
   // ---------------------------------------------------------------
   server.tool(
+    "export_works",
+    "Publish this vault's type:work articles as clean markdown to the directory named in its site.json `exportTo`. Writes outside the vault, so the destination is fixed in the vault's own config and cannot be supplied by the caller. Refuses to overwrite files edited since the last export unless force is set.",
+    {
+      vault: vaultParam(registry),
+      include_drafts: z
+        .boolean()
+        .optional()
+        .describe("Export status:draft works too. Default false — drafts stay in the vault."),
+      force: z
+        .boolean()
+        .optional()
+        .describe("Overwrite files edited in the output directory since the last export, discarding those edits. Default false, which aborts and names them instead."),
+    },
+    async ({ vault: vaultArg, include_drafts, force }) => {
+      const { vault } = registry.resolve(vaultArg);
+      const name = vaultArg ?? registry.list()[0];
+      const outDir = exportTarget(vault.path);
+      if (!outDir) {
+        return errorMsg(
+          `Vault '${name}' has no export target. Add \`"exportTo": "<path>"\` to ${join(vault.path, "site.json")}.`,
+        );
+      }
+      try {
+        const result = await exportWorks(vault, outDir, {
+          includeDrafts: include_drafts,
+          clean: true,
+          force,
+        });
+        const lines = [
+          `Exported ${result.written.length} work(s) from '${name}' to ${outDir}`,
+          ...result.written.map((s) => `  ${s}.md`),
+          ...result.skipped.map((s) => `  skipped ${s.slug} (${s.reason})`),
+          "",
+          "Output directory is not a git repo operation — commit and push it separately.",
+        ];
+        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+      } catch (err) {
+        if (err instanceof ExportDriftError) return errorMsg(err.message);
+        throw err;
+      }
+    },
+  );
+
+  server.tool(
     "list_articles",
     "List all article slugs in the vault, with their type and status.",
     { vault: vaultParam(registry) },
@@ -186,22 +233,32 @@ async function main() {
       const { vault } = registry.resolve(vaultArg);
       const slugs = await vault.listArticleSlugs();
       const rows: string[] = [];
+      // One article with frontmatter that won't parse (an unquoted colon in a
+      // title, say) used to fail the whole listing and hide the vault. Name it
+      // and keep going.
+      const unreadable: string[] = [];
       for (const slug of slugs) {
-        const article = await vault.readArticle(slug);
+        let article;
+        try {
+          article = await vault.readArticle(slug);
+        } catch (err) {
+          unreadable.push(`${slug}: ${(err as Error).message.split("\n")[0].replace(/:\s*$/, "")}`);
+          continue;
+        }
         rows.push(
           `${slug}\t${article.frontmatter.type}\t${article.frontmatter.status}\t${article.frontmatter.title}`,
         );
       }
+      const table =
+        rows.length === 0
+          ? "(no articles)"
+          : `slug\ttype\tstatus\ttitle\n${rows.join("\n")}`;
+      const warning =
+        unreadable.length === 0
+          ? ""
+          : `\n\n${unreadable.length} article(s) could not be read — their frontmatter does not parse (often a title containing ': ' that needs quoting):\n${unreadable.map((u) => `- ${u}`).join("\n")}`;
       return {
-        content: [
-          {
-            type: "text",
-            text:
-              rows.length === 0
-                ? "(no articles)"
-                : `slug\ttype\tstatus\ttitle\n${rows.join("\n")}`,
-          },
-        ],
+        content: [{ type: "text", text: table + warning }],
       };
     },
   );
@@ -272,7 +329,7 @@ async function main() {
 
   server.tool(
     "normalize_frontmatter",
-    "Janitorial: canonicalize frontmatter field order in an article (title, type, status, created, updated, sources, related). Does not bump `updated` — purely structural. Commits and syncs only if anything actually changed.",
+    "Janitorial: canonicalize frontmatter field order in an article (title, type, status, created, updated, destination, contains, sources, related). Does not bump `updated` — purely structural. Commits and syncs only if anything actually changed.",
     {
       slug: z.string(),
       push: pushParam,
@@ -352,10 +409,25 @@ async function main() {
   // ---------------------------------------------------------------
   server.tool(
     "edit_article",
-    "Replace an article body, then post a Status:open talk notice referencing the commit. Applies directly and syncs to main by default — no acceptance step, no PR; the pattern is 'applied, stands unless reverted'. Use for any change to an existing article, structural or substantive. For a single-string typo use fix_typo. Set push:false to hold the edit locally.",
+    "Change an article — body, status, contains, destination, or any combination — then post a Status:open talk notice referencing the commit. Applies directly and syncs to main by default — no acceptance step, no PR; the pattern is 'applied, stands unless reverted'. Use for any change to an existing article, structural or substantive. For a single-string typo use fix_typo. Set push:false to hold the edit locally.",
     {
       slug: z.string(),
-      body: z.string().describe("New article body (without frontmatter)."),
+      body: z
+        .string()
+        .optional()
+        .describe("New article body (without frontmatter). Omit to change only frontmatter."),
+      status: z
+        .enum(["current", "draft", "stub", "deprecated"])
+        .optional()
+        .describe("New status. Promoting a work to 'current' is what makes it export."),
+      contains: z
+        .array(z.string())
+        .optional()
+        .describe("Replace the ordered member list. This is how a cluster is assembled or resequenced after its pieces exist."),
+      destination: z
+        .string()
+        .optional()
+        .describe("Vault this page is ultimately headed for."),
       rationale: z
         .string()
         .describe("One-sentence reason for the edit. Appears in the commit message and the talk notice."),
@@ -366,13 +438,23 @@ async function main() {
       push: pushParam,
       vault: vaultParam(registry),
     },
-    async ({ slug, body, rationale, model_id, push, vault: vaultArg }) => {
+    async ({ slug, body, status, contains, destination, rationale, model_id, push, vault: vaultArg }) => {
       const { vault, git } = registry.resolve(vaultArg);
       if (!(await vault.articleExists(slug))) {
         return errorMsg(`No article with slug '${slug}'.`);
       }
       const article = await vault.readArticle(slug);
-      await vault.writeArticle(slug, article.frontmatter, body);
+      if (body === undefined && status === undefined && contains === undefined && destination === undefined) {
+        return errorMsg("Nothing to change — supply body, status, contains or destination.");
+      }
+      const frontmatter = canonicalFrontmatterOrder({
+        ...article.frontmatter,
+        ...(status ? { status } : {}),
+        ...(contains ? { contains } : {}),
+        ...(destination ? { destination } : {}),
+        updated: todayISO(),
+      } as ArticleFrontmatter);
+      await vault.writeArticle(slug, frontmatter, body ?? article.body);
       const edit = await git.commitAndSync({
         message: `edit: ${rationale}`,
         files: [`articles/${slug}.md`],
@@ -384,7 +466,7 @@ async function main() {
       const today = todayISO();
       const mid = model_id ?? "unknown-model";
       const entry = `**Status:** open
-**~gnome (${mid})** · ${today}
+**${gnomeSignature(git.person, mid)}** · ${today}
 Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. Revert is \`git revert ${edit.sha}\` — one operation.`;
       await vault.postToTalk(slug, `Edit ${today}`, entry);
       const notice = await git.commitAndSync({
@@ -424,13 +506,25 @@ Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. 
         .describe("Article slug. Used as filename and reference. Must not already exist."),
       title: z.string().describe("Article title — frontmatter `title` and the body H1."),
       type: z
-        .enum(["concept", "context"])
+        .enum(["concept", "context", "work"])
         .optional()
-        .describe("Article type. concept = an idea central to the vault; context = situating the vault in a wider conversation. Defaults to 'concept'. (source articles come from ingest_source/register_source; practice is not originated here.)"),
+        .describe("Article type. concept = an idea central to the vault; context = situating the vault in a wider conversation; work = the made thing itself, for vaults whose output is writing rather than knowledge. Defaults to 'concept'. (source articles come from ingest_source/register_source; practice is not originated here.)"),
       body: z
         .string()
         .optional()
         .describe("Optional article body (without frontmatter). If given, it is written as the article body (Status:open notice, stands unless reverted). Omit to seed a minimal stub shell and fill the body later via edit_article."),
+      status: z
+        .enum(["current", "draft", "stub", "deprecated"])
+        .optional()
+        .describe("Defaults to 'draft' when a body is supplied and 'stub' when not. Set explicitly to override — e.g. 'current' for a piece that is finished on arrival."),
+      contains: z
+        .array(z.string())
+        .optional()
+        .describe("Ordered members, for a work that is a container — a sequence, a cluster, a book. Nests: a book contains clusters, a cluster contains poems. Order is reading order."),
+      destination: z
+        .string()
+        .optional()
+        .describe("Vault this page is ultimately headed for, if it is being written somewhere neutral (e.g. commonplace) but bears on a specific project. Records the aim without moving anything."),
       related: z
         .array(z.string())
         .optional()
@@ -446,7 +540,7 @@ Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. 
       push: pushParam,
       vault: vaultParam(registry),
     },
-    async ({ slug, title, type, body, related, rationale, model_id, push, vault: vaultArg }) => {
+    async ({ slug, title, type, body, status, contains, destination, related, rationale, model_id, push, vault: vaultArg }) => {
       const { vault, git } = registry.resolve(vaultArg);
       if (await vault.articleExists(slug)) {
         return errorMsg(
@@ -455,15 +549,22 @@ Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. 
       }
       const today = todayISO();
       const articleType = type ?? "concept";
+      const seeded = body !== undefined && body.trim().length > 0;
+      // A stub is an empty shell; an article created with a body is written but
+      // unsettled, which is what `draft` means. Emitting `stub` for both made
+      // finished-but-unplaced thinking read as a placeholder, and made the
+      // stub-age lint fire on pages that were never stubs.
+      const articleStatus = status ?? (seeded ? "draft" : "stub");
       const frontmatter = canonicalFrontmatterOrder({
         title,
         type: articleType,
-        status: "stub",
+        status: articleStatus,
         created: today,
         updated: today,
+        ...(destination ? { destination } : {}),
+        ...(contains && contains.length > 0 ? { contains } : {}),
         ...(related && related.length > 0 ? { related } : {}),
       } as ArticleFrontmatter);
-      const seeded = body !== undefined && body.trim().length > 0;
       const articleBody = seeded
         ? body!
         : `# ${title}\n\n*(stub — ${articleType} article; substantive body to follow via the talk-grounded edit channels)*\n`;
@@ -483,15 +584,15 @@ Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. 
         ? "Body provided at creation"
         : "Minimal stub shell — fill the body later via edit_article";
       const entry = `**Status:** open
-**~gnome (${mid})** · ${today}
-Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \`${create.sha}\` because ${reason}. ${shellClause}. Stands unless reverted. Revert is \`git revert ${create.sha}\` — one operation.`;
+**${gnomeSignature(git.person, mid)}** · ${today}
+Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus}) as commit \`${create.sha}\` because ${reason}. ${shellClause}. Stands unless reverted. Revert is \`git revert ${create.sha}\` — one operation.`;
       await vault.postToTalk(slug, `Article created ${today}`, entry);
       const notice = await git.commitAndSync({
         message: `create-audit: talk notice for ${create.sha.slice(0, 7)}`,
         files: [`talk/${slug}.md`],
         push,
       });
-      return okMsg(`${syncReport(create, `Created articles/${slug}.md (${articleType}, stub);`)} Talk notice ${notice.sha.slice(0, 7)}.`);
+      return okMsg(`${syncReport(create, `Created articles/${slug}.md (${articleType}, ${articleStatus});`)} Talk notice ${notice.sha.slice(0, 7)}.`);
     },
   );
 
@@ -521,7 +622,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
   // ---------------------------------------------------------------
   server.tool(
     "post_to_talk",
-    "Append a signed entry to a talk page under a heading, then commit and sync. Creates the heading if new, creates the talk page if missing. Append-only — no editing of past entries. The signature is added for you: author 'gnome' signs '~gnome (model-id)', author 'human' signs '~user' — use 'human' only when the human is explicitly authoring these words. Set push:false to hold locally.",
+    "Append a signed entry to a talk page under a heading, then commit and sync. Creates the heading if new, creates the talk page if missing. Append-only — no editing of past entries. The signature is added for you and names the person this server works for (GNOMON_PERSON, else git user.name): author 'gnome' signs '~ana's gnome (model-id)', author 'human' signs '~ana' — use 'human' only when that person is explicitly authoring these words. With no name set, the signatures are '~gnome (model-id)' and '~user'. Set push:false to hold locally.",
     {
       slug: z.string().describe("Article slug (talk page mirrors article filename)."),
       heading: z
@@ -533,7 +634,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
       author: z
         .enum(["gnome", "human"])
         .optional()
-        .describe("Who is speaking. 'gnome' (default) signs '~gnome (model-id)'. 'human' signs '~user' — use only when the human is explicitly authoring these words and has said so."),
+        .describe("Who is speaking. 'gnome' (default) signs as the person's gnome, e.g. '~ana's gnome (model-id)'. 'human' signs as the person, e.g. '~ana' — use only when the human is explicitly authoring these words and has said so."),
       model_id: z
         .string()
         .optional()
@@ -545,9 +646,10 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
       const { vault, git } = registry.resolve(vaultArg);
       const today = todayISO();
       const isHuman = author === "human";
-      const sig = isHuman
-        ? `**~user** · ${today}`
-        : `**~gnome (${model_id ?? "unknown-model"})** · ${today}`;
+      const who = isHuman
+        ? personSignature(git.person)
+        : gnomeSignature(git.person, model_id);
+      const sig = `**${who}** · ${today}`;
       const signed = `${sig}\n${entry.trim()}`;
       await vault.postToTalk(slug, heading, signed);
       const result = await git.commitAndSync({
@@ -555,7 +657,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
         files: [`talk/${slug}.md`],
         push,
       });
-      return okMsg(syncReport(result, `Appended ${isHuman ? "~user" : "~gnome"} entry under '## ${heading}';`));
+      return okMsg(syncReport(result, `Appended ${who} entry under '## ${heading}';`));
     },
   );
 
@@ -971,7 +1073,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: stub) as commit \
     { vault: vaultParam(registry) },
     async ({ vault: vaultArg }) => {
       const { vault } = registry.resolve(vaultArg);
-      const findings = await lint(vault);
+      const findings = await lint(vault, registry.list());
       return {
         content: [
           { type: "text", text: formatFindings(findings) },

@@ -33,6 +33,7 @@ npm run lint           # lint the example vault
 npm run site           # build the static site into vault/_site/
 npm run site:serve     # build and serve at localhost:8000
 npm run mcp            # start the MCP server (stdio) against the bundled vault
+npm test               # tests for syncing, talk pages and compaction, on throwaway git repos
 ```
 
 To use the MCP server with Claude Desktop or Claude Code, register it against a vault:
@@ -49,6 +50,12 @@ To use the MCP server with Claude Desktop or Claude Code, register it against a 
 ```
 
 The vault path can be this repo's `vault/` (to operate against the example content) or any other directory laid out per `AGENTS.md`. Point `--vault` at as many vaults as you like.
+
+## Sharing a vault
+
+A vault is a git repository, so several people share one by cloning it and each registering their clone. Every write pulls, rebases and pushes; talk pages merge by union.
+
+Each person sets `GNOMON_PERSON` where their server runs (it falls back to git `user.name`). Talk entries are then signed with names: `~ana` for a person, `~ana's gnome (model-id)` for the model working for her. Who can read a vault is who can read its repository; a group that wants an acceptance step can use pull requests.
 
 ## Reading order
 

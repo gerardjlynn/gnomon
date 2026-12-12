@@ -9,6 +9,7 @@
     "site:watch": "tsx site/build.ts vault --watch",
     "site:serve": "tsx site/build.ts vault && cd vault/_site && python3 -m http.server 8000",
     "lint": "tsx mcp/cli.ts lint vault",
+    "test": "tsx --test mcp/*.test.ts",
     "new-vault": "tsx mcp/cli.ts new-vault",
     "unregister-vault": "tsx mcp/cli.ts unregister-vault",
     "reader": "tsx site/reader.ts vault",
