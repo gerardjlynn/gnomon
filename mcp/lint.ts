@@ -25,6 +25,8 @@ export interface LintFinding {
   message: string;
   /** Where this finding should be posted (talk page slug, or _lint). */
   postTo: string;
+  /** Set on the age checks, so the groom task can pick them out. */
+  check?: "stale-source" | "old-stub";
 }
 
 const REQUIRED_FRONTMATTER = ["title", "type", "status"] as const;
@@ -133,6 +135,8 @@ export async function lint(
     // mirrors AGENTS.md). The article/talk split applies to vault-root files
     // as well as to articles/.
     if (existsSync(join(vault.path, `${slug}.md`))) continue;
+    // The vault-level talk page (`_lint`) belongs to no article.
+    if (slug.startsWith("_")) continue;
     findings.push({
       severity: "warning",
       scope: "vault",
@@ -175,6 +179,7 @@ export async function lint(
           severity: "warning",
           scope: "source",
           slug: sourceSlug,
+          check: "stale-source",
           message: `Source retrieved ${age} days ago (>2 years). Consider re-retrieving.`,
           postTo: "_lint",
         });
@@ -183,6 +188,7 @@ export async function lint(
           severity: "info",
           scope: "source",
           slug: sourceSlug,
+          check: "stale-source",
           message: `Source retrieved ${age} days ago (>6 months). Consider re-retrieving if time-sensitive.`,
           postTo: "_lint",
         });
@@ -487,6 +493,7 @@ function checkStubAge(article: Article): LintFinding[] {
         severity: "info",
         scope: "article",
         slug: article.slug,
+        check: "old-stub",
         message: `Stub article is ${age} days old. Candidate for promotion, deletion, or explicit acceptance of stub state.`,
         postTo: article.slug,
       },
@@ -495,7 +502,7 @@ function checkStubAge(article: Article): LintFinding[] {
   return [];
 }
 
-function daysSince(isoDate: string): number {
+export function daysSince(isoDate: string): number {
   const then = new Date(isoDate).getTime();
   const now = Date.now();
   return Math.floor((now - then) / (1000 * 60 * 60 * 24));

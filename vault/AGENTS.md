@@ -169,6 +169,21 @@ Talk pages are the gnome's working environment — denser than the human-facing 
 
 These operations relax the "append-only in practice" rule under explicit invocation; ordinary entries (drafts, observations, replies) still append.
 
+### Grooming a vault
+
+Grooming is a tidy-up the gnome runs on one vault, or on each registered vault in turn. It has four passes:
+
+1. **Stale research.** Sources, stubs and pages old enough to be worth checking again.
+1. **Correspondences.** Pages in other vaults that are about the same thing.
+1. **Terms used differently.** A term or decision that different people use differently, going by the signed talk entries and the pages. Skipped where only one person writes.
+1. **Close or merge.** Whether the vault is finished, unused, or mostly covered by another.
+
+Grooming is stricter than the rest of this section. The gnome reads widely, writes **only to talk pages**, and a person decides. It does not edit a page, does not settle a difference in meaning, and does not move, merge, close or delete anything: the point of a vault is not to lose things.
+
+- `groom_gather` collects the material for one vault and writes nothing.
+- Each finding gets its own talk thread, on the talk page of the page it concerns, quoting what was found and ending with a question for a person. Findings about the whole vault go on `talk/_lint.md`.
+- Each run ends with a short summary on `talk/_lint.md` under `## Groom run YYYY-MM-DD`, saying what was raised and what was looked at and left alone. The next run reads it and does not raise the same things again.
+
 -----
 
 ## 5. Talk page conventions
