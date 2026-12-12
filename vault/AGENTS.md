@@ -180,7 +180,7 @@ Grooming is a tidy-up the gnome runs on one vault, or on each registered vault i
 
 Grooming is stricter than the rest of this section. The gnome reads widely, writes **only to talk pages**, and a person decides. It does not edit a page, does not settle a difference in meaning, and does not move, merge, close or delete anything: the point of a vault is not to lose things.
 
-- `groom_gather` collects the material for one vault and writes nothing.
+- `groom` collects the material for one vault and writes nothing.
 - Each finding gets its own talk thread, on the talk page of the page it concerns, quoting what was found and ending with a question for a person. Findings about the whole vault go on `talk/_lint.md`.
 - Each run ends with a short summary on `talk/_lint.md` under `## Groom run YYYY-MM-DD`, saying what was raised and what was looked at and left alone. The next run reads it and does not raise the same things again.
 

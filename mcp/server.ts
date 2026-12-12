@@ -1064,7 +1064,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
   );
 
   // ---------------------------------------------------------------
-  // groom_gather
+  // groom
   //
   // Read-only. Gathers the material for the groom task on one vault
   // and returns it with the task's rules. The gnome does the reading
@@ -1073,7 +1073,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
   // committed).
   // ---------------------------------------------------------------
   server.tool(
-    "groom_gather",
+    "groom",
     "Gather the material for grooming one vault, and write nothing: old sources, stubs and pages worth a re-check; pages in the other registered vaults that are close in meaning; who signs the talk entries; and the vault's size and overlap, for the question of closing or merging it. Returns the material with the rules of the groom task (read widely, write only to talk pages, a person decides) and the summary of the last run. To sweep every vault, call it once per vault. Runs locally; the first call may take a moment while search indexes refresh.",
     {
       vault: vaultParam(registry),
