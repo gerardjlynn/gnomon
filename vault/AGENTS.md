@@ -59,8 +59,6 @@ it is the subject. Its talk page carries the drafting: what was cut and why, pos
 currently held, what is still open. `status` tracks the draft (`draft` → `current`), and
 the page holds the current text only — version history belongs to git, not to the page.
 
-Added 2026-08-15.
-
 ### `source`
 
 Page-shaped notes on a specific external source. The page describes what the source is, what we take from it, where it sits in the vault's argument. The raw source itself lives in `sources/` (rough material) and is linked from the page.
@@ -69,74 +67,25 @@ If the right type is genuinely unclear, the gnome posts to the page's talk askin
 
 ### `destination:` — written here, headed elsewhere
 
-Optional. Names the vault a page is ultimately for, when it was written somewhere
-neutral — usually `commonplace` — but bears on a specific project.
+Optional. Names the vault a page is ultimately for, when it was written in one vault
+but bears on another.
 
-The two fields answer different questions and should not be collapsed. `status` says how
-settled the thinking is; `destination` says where it belongs. A page can be `current` and
-still unplaced, or `draft` and already at home.
-
-Nothing moves when it is set. It records the aim at the moment of writing, when it is
-known, instead of being reconstructed later from what the page happens to mention. Lint
-warns if the named vault is not registered, since a typo would otherwise sit unnoticed
-until someone went looking for the material there.
-
-Added 2026-08-17, after developed cross-project material kept landing in `commonplace`
-with no way to say what it was waiting for.
+`status` says how settled the thinking is; `destination` says where it belongs. Nothing
+moves when it is set. Lint warns if the named vault is not registered.
 
 ### `contains:` — the piece a work is part of
 
 Optional, on a `work`. An **ordered** list of the works that make it up.
 
-Pieces belong to larger pieces: poems to a sequence, sequences to a cluster, clusters to
-a book. `contains:` nests, so the whole tree is one field applied at each level, and a
-container is itself a `work` — the book is a made thing, with its own title and front
-matter, not a category.
+Pieces belong to larger pieces: poems to a sequence, sequences to a book. `contains:`
+nests, and a container is itself a `work`. The list lives on the container so the order
+can be revised in one place.
 
-The list lives on the container rather than a `collection:` pointer on each member, and
-the reason is ordering. Order is what you actually revise when sequencing a book, and a
-list in one place can be reordered in one edit; sequence numbers scattered across members
-drift the moment anything moves. Membership is derivable by scanning; order is not.
+Export walks the tree depth-first, and the contents file nests to match. Works in no
+container come after, sorted by `created` and labelled *not yet sequenced*.
 
-Export walks the tree depth-first, so a book emits before its clusters and a cluster
-before its poems, and the contents file nests to match. Anything with no container comes
-after, at the top level.
-
-Lint checks the four things that would otherwise fail silently and only show up as a
-wrong table of contents: a member that does not exist, a member that is not a work, a
-piece claimed by two containers, and a cycle.
-
-**Default order, for anything not in a `contains:` list.** Loose works sort by `created`,
-oldest first, and the contents file labels them *not yet sequenced*.
-
-Alphabetical was the old behaviour and was worse than no answer: the alphabetical order
-of titles says nothing about poems, while presenting itself as a sequence. `created` is at
-least a fact — the order pieces entered the vault. It is still not composition order,
-since `created` is when the page was made, which postdates the writing for anything
-drafted elsewhere. The label is there so the contents file does not pass off an
-unsequenced pile as a table of contents.
-
-Added 2026-08-17.
-
-### Which vault — the made-to-be-read test
-
-One question settles it: **is the piece made to be read as itself, or does it exist to
-inform other work?**
-
-A piece that ends by telling you what it is *for* is thinking, however well written, and
-belongs in `commonplace` as `concept` or `context` with a `destination`. A piece that
-ends by landing is a `work` and belongs in a writing vault.
-
-The test is checkable on the last paragraph, which is why it is worth stating. "Bearing
-on the other work: …" is thinking. "Build it like you mean it." is a work.
-
-`commonplace` and the writing vaults are therefore stages rather than rivals, and
-`destination` is the bridge between them: an essay marked `destination: poems` is
-thinking headed for publication. When it is ready it is created as a `work` there, and
-the `commonplace` page remains as the thinking behind it. Nothing is duplicated, because
-the argument and the piece are different objects.
-
------
+Lint checks for a member that does not exist, a member that is not a work, a piece
+claimed by two containers, and a cycle.
 
 ## 3. Frontmatter
 
