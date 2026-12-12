@@ -31,6 +31,7 @@ import { lint, formatFindings } from "./lint.js";
 import { GitOps, loadGnomeIdentity, type CommitResult } from "./git.js";
 import { gnomeSignature, loadPersonName, personSignature } from "./signature.js";
 import { searchVaultSemantic, type Hit } from "./semantic.js";
+import { gatherGroom, formatGroom } from "./groom.js";
 import {
   compactTalk,
   sampleAgainstOriginal,
@@ -1079,6 +1080,55 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
           { type: "text", text: formatFindings(findings) },
         ],
       };
+    },
+  );
+
+  // ---------------------------------------------------------------
+  // groom_gather
+  //
+  // Read-only. Gathers the material for the groom task on one vault
+  // and returns it with the task's rules. The gnome does the reading
+  // and posts to talk with post_to_talk; this tool writes nothing to
+  // the vault (it refreshes the local search indexes, which are not
+  // committed).
+  // ---------------------------------------------------------------
+  server.tool(
+    "groom_gather",
+    "Gather the material for grooming one vault, and write nothing: old sources, stubs and pages worth a re-check; pages in the other registered vaults that are close in meaning; who signs the talk entries; and the vault's size and overlap, for the question of closing or merging it. Returns the material with the rules of the groom task (read widely, write only to talk pages, a person decides) and the summary of the last run. To sweep every vault, call it once per vault. Runs locally; the first call may take a moment while search indexes refresh.",
+    {
+      vault: vaultParam(registry),
+      stale_days: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe("List pages not updated for this many days. Defaults to 180."),
+      min_score: z
+        .number()
+        .min(0)
+        .max(1)
+        .optional()
+        .describe("Lowest similarity that counts as a near match. Defaults to 0.6."),
+      limit: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe("Most near matches to return. Defaults to 20."),
+    },
+    async ({ vault: vaultArg, stale_days, min_score, limit }) => {
+      const { vault } = registry.resolve(vaultArg);
+      const name = vaultArg ?? registry.list()[0];
+      const others = registry
+        .list()
+        .filter((n) => n !== name)
+        .map((n) => ({ name: n, path: registry.resolve(n).vault.path }));
+      const material = await gatherGroom(name, vault, others, {
+        staleDays: stale_days,
+        minScore: min_score,
+        limit,
+      });
+      return okMsg(formatGroom(material));
     },
   );
 

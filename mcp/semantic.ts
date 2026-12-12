@@ -56,6 +56,8 @@ export interface Hit {
 let embedderPromise: Promise<(texts: string[]) => Promise<number[][]>> | null =
   null;
 
+export type Embedder = (texts: string[]) => Promise<number[][]>;
+
 async function getEmbedder() {
   if (!embedderPromise) {
     embedderPromise = (async () => {
@@ -141,7 +143,11 @@ function slugOf(rel: string): string {
 }
 
 // ── build / refresh the index ─────────────────────────────────────────
-export async function refreshIndex(vaultPath: string): Promise<Index> {
+export async function refreshIndex(
+  vaultPath: string,
+  /** Replaces the local model. Tests pass one so they need no download. */
+  embedder?: Embedder,
+): Promise<Index> {
   const indexDir = join(vaultPath, ".gnomon");
   const indexPath = join(indexDir, "index.json");
 
@@ -200,7 +206,7 @@ export async function refreshIndex(vaultPath: string): Promise<Index> {
   let dim = prev?.dim ?? 384;
   const freshChunks: Chunk[] = [];
   if (toEmbed.length > 0) {
-    const embed = await getEmbedder();
+    const embed = embedder ?? (await getEmbedder());
     // batch to keep memory sane on large vaults
     const BATCH = 32;
     for (let i = 0; i < toEmbed.length; i += BATCH) {
@@ -269,4 +275,57 @@ export async function searchVaultSemantic(
     score,
     snippet: snippetOf(c.text),
   }));
+}
+
+// ── near matches between vaults ───────────────────────────────────────
+export interface NearMatch {
+  slug: string; // page in this vault
+  heading: string;
+  otherVault: string;
+  otherSlug: string;
+  otherHeading: string;
+  score: number;
+  snippet: string; // from the other vault's page
+}
+
+/**
+ * Pages in other vaults that sit close in meaning to pages in this one.
+ * Uses the vectors the indexes already hold, so nothing is embedded
+ * beyond the usual refresh. One row per pair of pages, scored by their
+ * closest two sections; pages only, no talk and no rough material.
+ */
+export async function nearMatchesAcross(
+  vaultPath: string,
+  others: Array<{ name: string; path: string }>,
+  opts: { minScore?: number; limit?: number; embedder?: Embedder } = {},
+): Promise<NearMatch[]> {
+  const minScore = opts.minScore ?? 0.6;
+  const limit = opts.limit ?? 20;
+  const pages = (i: Index) => i.chunks.filter((c) => c.side === "page");
+  const mine = pages(await refreshIndex(vaultPath, opts.embedder));
+  const best = new Map<string, NearMatch>();
+  for (const other of others) {
+    if (other.path === vaultPath) continue;
+    const theirs = pages(await refreshIndex(other.path, opts.embedder));
+    for (const a of mine) {
+      for (const b of theirs) {
+        if (a.vector.length !== b.vector.length) continue;
+        const score = dot(a.vector, b.vector);
+        if (score < minScore) continue;
+        const key = `${a.slug}\n${other.name}\n${b.slug}`;
+        const prior = best.get(key);
+        if (prior && prior.score >= score) continue;
+        best.set(key, {
+          slug: a.slug,
+          heading: a.heading,
+          otherVault: other.name,
+          otherSlug: b.slug,
+          otherHeading: b.heading,
+          score,
+          snippet: snippetOf(b.text),
+        });
+      }
+    }
+  }
+  return [...best.values()].sort((x, y) => y.score - x.score).slice(0, limit);
 }
