@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { git, loneVault, post, sharedVault } from "./testing.js";
+import { editReport } from "./git.js";
 
 test("two people post to different talk pages and both reach the shared vault", async () => {
   const v = await sharedVault(["ana", "lee"]);
@@ -98,6 +99,84 @@ test("someone's unsaved edit elsewhere doesn't block a sync, and survives it", a
     const l = await post(lee, "hiring", "Timing", "From lee.");
     assert.equal(l.pushed, true);
     assert.match(await lee.read("articles/budget.md"), /half-written/);
+  } finally {
+    await v.cleanup();
+  }
+});
+
+test("a gnome commit takes only its own files; a person's staged work stays theirs", async () => {
+  const v = await sharedVault(["ana"]);
+  try {
+    const { ana } = v.seats;
+    await ana.write("articles/budget.md", "---\ntitle: Budget\ntype: note\nstatus: stub\n---\nTravel is 9,000.\n");
+    await git(ana.path, "add", "articles/budget.md");
+    const r = await post(ana, "hiring", "Timing", "Wait until March.");
+    assert.equal(r.pushed, true);
+    assert.equal(await git(ana.path, "show", "--name-only", "--format=", r.sha), "talk/hiring.md");
+    // The person's edit is still staged, uncommitted, and has not reached the shared vault.
+    assert.equal(await git(ana.path, "diff", "--cached", "--name-only"), "articles/budget.md");
+    assert.match(await git(v.origin, "show", "main:articles/budget.md"), /4,000/);
+  } finally {
+    await v.cleanup();
+  }
+});
+
+test("on a branch other than main, nothing is pushed and the result says so", async () => {
+  const v = await sharedVault(["ana"]);
+  try {
+    const { ana } = v.seats;
+    const before = await git(v.origin, "rev-parse", "main");
+    await git(ana.path, "checkout", "-q", "-b", "draft");
+    const r = await post(ana, "budget", "Travel line", "Too low.");
+    assert.equal(r.pushed, false, "reported pushed, but main did not move");
+    assert.match(r.pushError ?? "", /draft/);
+    assert.equal(await git(v.origin, "rev-parse", "main"), before);
+    assert.equal(await git(ana.path, "rev-parse", "--abbrev-ref", "HEAD"), "draft");
+    assert.equal(await git(ana.path, "rev-parse", "HEAD"), r.sha, "the commit is kept on the branch");
+  } finally {
+    await v.cleanup();
+  }
+});
+
+test("an edit whose talk notice did not sync says so", async () => {
+  const v = await sharedVault(["ana"]);
+  try {
+    const { ana } = v.seats;
+    await ana.write("articles/budget.md", "---\ntitle: Budget\ntype: note\nstatus: stub\n---\nTravel is 6,000.\n");
+    const edit = await ana.git.commitAndSync({ message: "edit: raise travel", files: ["articles/budget.md"] });
+    assert.equal(edit.pushed, true);
+    // The remote goes away between the edit and its notice.
+    await git(ana.path, "remote", "set-url", "origin", `${v.root}/gone.git`);
+    const notice = await post(ana, "budget", "Edit 2026-12-12", "Applied.");
+    assert.equal(notice.pushed, false);
+    const text = editReport(edit, notice);
+    assert.match(text, /Edit committed and pushed/);
+    assert.match(text, /Talk notice committed as [0-9a-f]{7}; not pushed/);
+  } finally {
+    await v.cleanup();
+  }
+});
+
+test("a slug with a glob character commits only the file of that name", async () => {
+  const { seat, cleanup } = await loneVault();
+  try {
+    await seat.write("talk/a.md", "# Talk: a\n");
+    await seat.write("talk/[ab].md", "# Talk: odd\n");
+    const r = await seat.git.commitAndSync({ message: "talk: odd", files: ["talk/[ab].md"], push: false });
+    assert.equal(await git(seat.path, "show", "--name-only", "--format=", r.sha), "talk/[ab].md");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("a detached checkout is not pushed either, and is called that", async () => {
+  const v = await sharedVault(["ana"]);
+  try {
+    const { ana } = v.seats;
+    await git(ana.path, "checkout", "-q", "--detach");
+    const r = await post(ana, "budget", "Travel line", "Too low.");
+    assert.equal(r.pushed, false);
+    assert.match(r.pushError ?? "", /detached/);
   } finally {
     await v.cleanup();
   }
