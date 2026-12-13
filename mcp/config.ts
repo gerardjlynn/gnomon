@@ -4,8 +4,9 @@
  *
  * Registration used to live only in launch flags (`--vault name=path`),
  * duplicated across every MCP client config (.mcp.json, ~/.claude.json) and
- * prone to drift. The server now loads this file at startup; flags still work
- * and override it. `register_vault` / `unregister_vault` edit this file so the
+ * prone to drift. The server now loads this file at startup, and re-reads it
+ * on each tool call to pick up vaults added since (see reload.ts); flags still
+ * work and override it. `register_vault` / `unregister_vault` edit this file so the
  * list has one home that is reviewable and committed.
  *
  * Located relative to this module (repo-root `vaults.json`), so it is found

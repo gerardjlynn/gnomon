@@ -417,6 +417,8 @@ export interface VaultEntry {
 export class VaultRegistry {
   private readonly entries = new Map<string, VaultEntry>();
   private defaultName: string | null = null;
+  private refresher: (() => Promise<void>) | null = null;
+  private refreshing: Promise<void> | null = null;
 
   /** Register a vault under `name`. The first one registered becomes default. */
   register(name: string, vault: Vault, git: GitOps): void {
@@ -448,6 +450,34 @@ export class VaultRegistry {
       throw new Error("No vaults registered");
     }
     return this.entries.get(this.defaultName)!;
+  }
+
+  /** Install the routine `refresh` runs: it registers any vaults added since startup. */
+  onRefresh(fn: () => Promise<void>): void {
+    this.refresher = fn;
+  }
+
+  /** Pick up vaults added since startup. Calls made at once share one run. */
+  async refresh(): Promise<void> {
+    if (!this.refresher) return;
+    this.refreshing ??= this.refresher().finally(() => {
+      this.refreshing = null;
+    });
+    await this.refreshing;
+  }
+
+  /** `resolve`, after picking up vaults added since startup. What the tools call. */
+  async find(name: string | undefined): Promise<VaultEntry> {
+    await this.refresh();
+    // That run may have been one another call started, which read the list
+    // before this name was written to it. Read once more before giving up.
+    if (name !== undefined && !this.entries.has(name)) await this.refresh();
+    return this.resolve(name);
+  }
+
+  /** True when `name` is registered. */
+  has(name: string): boolean {
+    return this.entries.has(name);
   }
 
   /** Names of all registered vaults, in registration order. */

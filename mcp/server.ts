@@ -27,9 +27,10 @@ import {
 } from "./vault.js";
 import { exportWorks, exportTarget, ExportDriftError } from "./export.js";
 import { loadVaultConfig, CONFIG_PATH } from "./config.js";
+import { openVault, watchVaultList } from "./reload.js";
 import { lint, formatFindings } from "./lint.js";
-import { GitOps, loadGnomeIdentity, syncReport, editReport } from "./git.js";
-import { gnomeSignature, loadPersonName, personSignature } from "./signature.js";
+import { syncReport, editReport } from "./git.js";
+import { gnomeSignature, personSignature } from "./signature.js";
 import { searchVaultSemantic, type Hit } from "./semantic.js";
 import { gatherGroom, formatGroom } from "./groom.js";
 import {
@@ -138,7 +139,7 @@ function vaultParam(registry: VaultRegistry) {
   const desc =
     list.length === 1
       ? `Vault to operate on. Only one registered: '${list[0]}' (used by default). Parameter exists for forward-compat with multi-vault setups.`
-      : `Vault to operate on. Registered: ${list.join(", ")}. Defaults to '${list[0]}'.`;
+      : `Vault to operate on. Registered at startup: ${list.join(", ")}. Defaults to '${list[0]}'. A vault added since then also works by name.`;
   return z.string().optional().describe(desc);
 }
 
@@ -146,13 +147,10 @@ async function main() {
   const registrations = resolveRegistrations();
   const registry = new VaultRegistry();
   for (const { name, path } of registrations) {
-    const v = new Vault(path);
-    await v.ensureLayout();
-    const identity = await loadGnomeIdentity(path);
-    const person = await loadPersonName(path);
-    const git = new GitOps(path, identity, person);
-    registry.register(name, v, git);
+    await openVault(registry, name, path);
   }
+  // Vaults added to vaults.json later are opened on the next tool call.
+  watchVaultList(registry, loadVaultConfig);
 
   const server = new McpServer({
     name: "gnomon",
@@ -177,7 +175,7 @@ async function main() {
         .describe("Overwrite files edited in the output directory since the last export, discarding those edits. Default false, which aborts and names them instead."),
     },
     async ({ vault: vaultArg, include_drafts, force }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       const name = vaultArg ?? registry.list()[0];
       const outDir = exportTarget(vault.path);
       if (!outDir) {
@@ -211,7 +209,7 @@ async function main() {
     "List all article slugs in the vault, with their type and status.",
     { vault: vaultParam(registry) },
     async ({ vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       const slugs = await vault.listArticleSlugs();
       const rows: string[] = [];
       // One article with frontmatter that won't parse (an unquoted colon in a
@@ -252,7 +250,7 @@ async function main() {
     "Read an article by slug. Returns full content including frontmatter.",
     { slug: z.string(), vault: vaultParam(registry) },
     async ({ slug, vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       if (!(await vault.articleExists(slug))) {
         return {
           content: [{ type: "text", text: `No article with slug '${slug}'.` }],
@@ -283,7 +281,7 @@ async function main() {
       vault: vaultParam(registry),
     },
     async ({ slug, search, replace, push, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       if (!(await vault.articleExists(slug))) {
         return errorMsg(`No article with slug '${slug}'.`);
       }
@@ -317,7 +315,7 @@ async function main() {
       vault: vaultParam(registry),
     },
     async ({ slug, push, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       if (!(await vault.articleExists(slug))) {
         return errorMsg(`No article with slug '${slug}'.`);
       }
@@ -350,7 +348,7 @@ async function main() {
       vault: vaultParam(registry),
     },
     async ({ slug, old_target, new_target, push, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       if (!(await vault.articleExists(slug))) {
         return errorMsg(`No article with slug '${slug}'.`);
       }
@@ -420,7 +418,7 @@ async function main() {
       vault: vaultParam(registry),
     },
     async ({ slug, body, status, contains, destination, rationale, model_id, push, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       if (!(await vault.articleExists(slug))) {
         return errorMsg(`No article with slug '${slug}'.`);
       }
@@ -522,7 +520,7 @@ Applied as commit \`${edit.sha}\` because ${rationale}. Stands unless reverted. 
       vault: vaultParam(registry),
     },
     async ({ slug, title, type, body, status, contains, destination, related, rationale, model_id, push, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       if (await vault.articleExists(slug)) {
         return errorMsg(
           `articles/${slug}.md already exists. create_article only originates new articles — use edit_article to change an existing one.`,
@@ -585,7 +583,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
     "Read the talk page for an article. Returns empty if no talk page exists yet.",
     { slug: z.string(), vault: vaultParam(registry) },
     async ({ slug, vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       const talk = await vault.readTalk(slug);
       return {
         content: [
@@ -624,7 +622,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       vault: vaultParam(registry),
     },
     async ({ slug, heading, entry, author, model_id, push, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       const today = todayISO();
       const isHuman = author === "human";
       const who = isHuman
@@ -662,7 +660,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       vault: vaultParam(registry),
     },
     async ({ slug, url, kind, content, title, vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       // Write the source itself.
       await vault.writeSource(
         slug,
@@ -714,7 +712,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       vault: vaultParam(registry),
     },
     async ({ slug, title, vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       if (!(await vault.sourceExists(slug))) {
         return errorMsg(
           `sources/${slug}.md does not exist. Place the file on disk first (kebab-case slug matching <slug>.md), or use ingest_source to create it from inline content.`,
@@ -751,7 +749,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
     "List all source slugs in the vault. Sources are the raw material in sources/ — distinct from the wrapper articles in articles/ that describe them.",
     { vault: vaultParam(registry) },
     async ({ vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       const slugs = await vault.listSourceSlugs();
       return {
         content: [
@@ -772,7 +770,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
     "Read a source file by slug. Returns the full raw content of sources/<slug>.md — including any frontmatter and the source body itself (paper text, transcript, etc.). Distinct from read_article, which returns the wrapper article in articles/ not the source body.",
     { slug: z.string(), vault: vaultParam(registry) },
     async ({ slug, vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       if (!(await vault.sourceExists(slug))) {
         return errorMsg(`No source with slug '${slug}'.`);
       }
@@ -811,7 +809,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       vault: vaultParam(registry),
     },
     async ({ query, scope, limit, vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       const matches = await vault.searchVault({ query, scope, limit });
       if (matches.length === 0) {
         return okMsg(`No matches for '${query}' in scope '${scope ?? "all"}'.`);
@@ -858,6 +856,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
         .describe("Maximum results to return. Defaults to 10."),
     },
     async ({ query, vaults, limit }) => {
+      await registry.refresh();
       const names =
         vaults && vaults.length > 0 ? vaults : registry.list();
       const k = limit ?? 10;
@@ -865,7 +864,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       for (const name of names) {
         let entry;
         try {
-          entry = registry.resolve(name);
+          entry = await registry.find(name);
         } catch {
           return errorMsg(
             `Unknown vault '${name}'. Registered: ${registry.list().join(", ")}.`,
@@ -923,7 +922,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       vault: vaultParam(registry),
     },
     async ({ slug, threshold_days, model_id, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       try {
         const result = await compactTalk({
           vault,
@@ -969,7 +968,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       vault: vaultParam(registry),
     },
     async ({ slug, n, model_id, vault: vaultArg }) => {
-      const { vault, git } = registry.resolve(vaultArg);
+      const { vault, git } = await registry.find(vaultArg);
       try {
         const result = await sampleAgainstOriginal({
           vault,
@@ -1009,7 +1008,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
       vault: vaultParam(registry),
     },
     async ({ query, max_articles, vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       try {
         const bundle = await navigateForHuman({
           vault,
@@ -1053,7 +1052,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
     "Run lint checks against the vault per AGENTS.md §7. Returns findings; does not auto-correct. The gnome is expected to post findings to relevant talk pages (or to talk/_lint.md for vault-level findings).",
     { vault: vaultParam(registry) },
     async ({ vault: vaultArg }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       const findings = await lint(vault, registry.list());
       return {
         content: [
@@ -1097,7 +1096,7 @@ Created \`articles/${slug}.md\` (type: ${articleType}, status: ${articleStatus})
         .describe("Most near matches to return. Defaults to 20."),
     },
     async ({ vault: vaultArg, stale_days, min_score, limit }) => {
-      const { vault } = registry.resolve(vaultArg);
+      const { vault } = await registry.find(vaultArg);
       const name = vaultArg ?? registry.list()[0];
       const others = registry
         .list()

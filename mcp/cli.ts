@@ -181,7 +181,7 @@ async function main() {
     } else if (enclosingRepo) {
       console.log(`  repo:     ${enclosingRepo} (already tracks this path — none created)`);
     }
-    console.log("\nRestart / reconnect the gnomon MCP server to start serving it.");
+    console.log("\nA running gnomon MCP server serves it from its next tool call; no restart needed.");
     if (!enclosingRepo) {
       console.log("No remote is configured — drive writes with push:false until you add one.");
     }
